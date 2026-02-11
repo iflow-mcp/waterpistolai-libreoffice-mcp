@@ -1,0 +1,2 @@
+[console_scripts]
+libreoffice-mcp = libreoffice:streamable_http_app

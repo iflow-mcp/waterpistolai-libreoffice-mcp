@@ -1,0 +1,20 @@
+[project]
+name = "iflow-mcp_waterpistolai-libreoffice-mcp"
+version = "0.1.0"
+description = "LibreOffice MCP Server using FastMCP"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.0.0",
+    "fastapi>=0.104.0",
+    "uno",
+    "ooo-dev-tools>=0.20.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+libreoffice-mcp = "libreoffice:streamable_http_app"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

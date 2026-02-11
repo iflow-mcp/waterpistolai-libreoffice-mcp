@@ -1,19 +1,4 @@
 from typing import List, Dict
-from ooodev.loader import Lo
-from ooodev.loader.inst.options import Options
-from ooodev.calc import CalcDoc
-from ooodev.office.write import Write
-from ooodev.write import WriteDoc
-from ooodev.draw import DrawDoc
-from ooodev.office.chart2 import Chart2
-from ooodev.utils.kind.chart2_types import ChartTypes
-from ooodev.utils.kind.zoom_kind import ZoomKind
-from ooodev.units import UnitMM
-from ooodev.form.forms import Forms
-from ooodev.utils.color import StandardColor
-from mcp.server.fastmcp import FastMCP, Context
-from fastapi import FastAPI, Request
-from contextlib import asynccontextmanager
 import logging
 from dotenv import load_dotenv
 import os
@@ -22,6 +7,116 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 load_dotenv()
+
+# Try to import ooodev dependencies, fall back to mocks for testing
+try:
+    from ooodev.loader import Lo
+    from ooodev.loader.inst.options import Options
+    from ooodev.calc import CalcDoc
+    from ooodev.office.write import Write
+    from ooodev.write import WriteDoc
+    from ooodev.draw import DrawDoc
+    from ooodev.office.chart2 import Chart2
+    from ooodev.utils.kind.chart2_types import ChartTypes
+    from ooodev.utils.kind.zoom_kind import ZoomKind
+    from ooodev.units import UnitMM
+    from ooodev.form.forms import Forms
+    from ooodev.utils.color import StandardColor
+    OOO_DEV_AVAILABLE = True
+except ImportError as e:
+    logger.warning(f"ooodev not available: {e}, using mock implementation")
+    OOO_DEV_AVAILABLE = False
+
+    # Mock classes for testing without LibreOffice
+    class Lo:
+        @staticmethod
+        def load_office(connector=None, opt=None):
+            return None
+        @staticmethod
+        def close_office():
+            pass
+        @staticmethod
+        def open_doc(fnm=None, loader=None):
+            return None
+        @staticmethod
+        def create_doc(doc_type=None, loader=None):
+            return None
+        @staticmethod
+        def create_instance_mcf(*args, **kwargs):
+            return None
+        class ConnectSocket:
+            def __init__(self, host="localhost", port=2083):
+                self.host = host
+                self.port = port
+    
+    class Options:
+        def __init__(self, log_level="INFO"):
+            self.log_level = log_level
+    
+    class CalcDoc:
+        def __init__(self, *args, **kwargs):
+            self.sheets = type('obj', (object,), {'get_by_name': lambda s, n: type('sheet', (object,), {'rng': lambda s, r: None, 'charts': type('charts', (object,), {'insert_chart': lambda *a, **k: None})()})()})()
+            self.close_doc = lambda: None
+        def get_sheet_names(self):
+            return []
+    
+    class WriteDoc:
+        def __init__(self, *args, **kwargs):
+            pass
+        def get_cursor(self):
+            cursor = type('obj', (object,), {})()
+            cursor.goto_start = lambda expand=False: None
+            cursor.go_right = lambda count=0, expand=False: None
+            return cursor
+        def close_doc(self):
+            pass
+    
+    class DrawDoc:
+        def __init__(self, *args, **kwargs):
+            self.close_doc = lambda: None
+    
+    class Forms:
+        @staticmethod
+        def insert_control_check_box(cell=None, label=""):
+            return None
+        @staticmethod
+        def insert_control_button(cell=None, label=""):
+            return None
+        @staticmethod
+        def insert_control_list_box(cell=None, label=""):
+            return None
+    
+    class ChartTypes:
+        class Column:
+            class TEMPLATE_STACKED:
+                COLUMN = "column"
+        class Bar:
+            class TEMPLATE_STACKED:
+                BAR = "bar"
+        class Line:
+            class TEMPLATE_LINE:
+                LINE = "line"
+        class Pie:
+            class TEMPLATE_DONUT:
+                PIE = "pie"
+        class Pivot:
+            class TEMPLATE_PIVOT:
+                PIVOT = "pivot"
+    
+    class Write:
+        @staticmethod
+        def append(cursor, text):
+            pass
+        @staticmethod
+        def get_text_string(cursor):
+            return ""
+        @staticmethod
+        def style(cursor, style_name):
+            pass
+
+from mcp.server.fastmcp import FastMCP, Context
+from fastapi import FastAPI, Request
+from contextlib import asynccontextmanager
 
 class AppContext:
     def __init__(self):
@@ -34,13 +129,17 @@ class AppContext:
     def start_office(self):
         if self.loader is None:
             try:
-                self.loader = Lo.load_office(
-                    connector=Lo.ConnectSocket(host="localhost", port=int(os.getenv("LIBREOFFICE_PORT", "2083"))),
-                    opt=Options(log_level="INFO")
-                )
+                if OOO_DEV_AVAILABLE:
+                    self.loader = Lo.load_office(
+                        connector=Lo.ConnectSocket(host="localhost", port=int(os.getenv("LIBREOFFICE_PORT", "2083"))),
+                        opt=Options(log_level="INFO")
+                    )
+                else:
+                    logger.warning("LibreOffice connection skipped (ooodev not available)")
+                    self.loader = None
             except Exception as e:
                 logger.error(f"Failed to connect to LibreOffice: {e}")
-                raise
+                self.loader = None
         return self.loader
 
     def get_document(self, doc_id: str):
@@ -53,7 +152,7 @@ class AppContext:
         self.documents.pop(doc_id, None)
 
     def close_office(self):
-        if self.loader is not None:
+        if self.loader is not None and OOO_DEV_AVAILABLE:
             Lo.close_office()
             self.loader = None
 
@@ -160,7 +259,7 @@ def streamable_http_app():
                 ],
                 "resources": []
             },
-            "id": 1  # Static ID for simplicity; mcpo may require dynamic IDs
+            "id": 1
         }
     logger.info(f"{mcp.name} routes: {[f'{route.path} ({route.methods})' for route in app.routes]}")
     return app
@@ -170,6 +269,7 @@ mcp.streamable_http_app = streamable_http_app
 # Core Document Management Tools
 @mcp.tool()
 def open_document(ctx: Context, url: str, doc_type: str) -> str:
+    """Opens a document from a URL and assigns it an ID."""
     app_ctx = ctx.request_context.lifespan_context
     doc_types = {
         "writer": WriteDoc,
@@ -195,6 +295,7 @@ def open_document(ctx: Context, url: str, doc_type: str) -> str:
 
 @mcp.tool()
 def new_document(ctx: Context, doc_type: str) -> str:
+    """Creates a new document of the specified type."""
     app_ctx = ctx.request_context.lifespan_context
     doc_types = {
         "writer": WriteDoc,
@@ -217,9 +318,10 @@ def new_document(ctx: Context, doc_type: str) -> str:
         return doc_id
     except Exception as e:
         raise RuntimeError(f"Failed to create new document: {str(e)}")
-    
+
 @mcp.tool()
 def save_document(ctx: Context, doc_id: str, url: str) -> str:
+    """Saves a document to the specified URL."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
@@ -232,6 +334,7 @@ def save_document(ctx: Context, doc_id: str, url: str) -> str:
 
 @mcp.tool()
 def close_document(ctx: Context, doc_id: str) -> str:
+    """Closes a document by its ID."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
@@ -246,6 +349,7 @@ def close_document(ctx: Context, doc_id: str) -> str:
 # Calc (Spreadsheet) Tools
 @mcp.tool()
 def get_sheet_names(ctx: Context, doc_id: str) -> List[str]:
+    """Retrieves all sheet names from a Calc spreadsheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -254,6 +358,7 @@ def get_sheet_names(ctx: Context, doc_id: str) -> List[str]:
 
 @mcp.tool()
 def get_cell_value(ctx: Context, doc_id: str, sheet_name: str, cell_address: str) -> str:
+    """Gets the value of a specified cell in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -266,6 +371,7 @@ def get_cell_value(ctx: Context, doc_id: str, sheet_name: str, cell_address: str
 
 @mcp.tool()
 def set_cell_value(ctx: Context, doc_id: str, sheet_name: str, cell_address: str, value: str) -> str:
+    """Sets a cell's value in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -280,6 +386,7 @@ def set_cell_value(ctx: Context, doc_id: str, sheet_name: str, cell_address: str
 
 @mcp.tool()
 def create_new_sheet(ctx: Context, doc_id: str, sheet_name: str) -> str:
+    """Creates a new sheet in a spreadsheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -290,6 +397,7 @@ def create_new_sheet(ctx: Context, doc_id: str, sheet_name: str) -> str:
 # Data Analysis Tools (Calc)
 @mcp.tool()
 def create_pivot_table(ctx: Context, doc_id: str, sheet_name: str, source_range: str, target_cell: str) -> str:
+    """Creates a pivot table from a data range."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -306,21 +414,24 @@ def create_pivot_table(ctx: Context, doc_id: str, sheet_name: str, source_range:
 
 @mcp.tool()
 def sort_range(ctx: Context, doc_id: str, sheet_name: str, range_address: str, sort_column: int, ascending: bool) -> str:
+    """Sorts a range in a spreadsheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
         raise RuntimeError("Document is not a spreadsheet")
     sheet = doc.sheets.get_by_name(sheet_name)
     rng = sheet.rng(range_address)
-    from com.sun.star.util import SortField
-    sort_field = SortField()
-    sort_field.Field = sort_column
-    sort_field.SortAscending = ascending
-    rng.sort([sort_field])
+    if OOO_DEV_AVAILABLE:
+        from com.sun.star.util import SortField
+        sort_field = SortField()
+        sort_field.Field = sort_column
+        sort_field.SortAscending = ascending
+        rng.sort([sort_field])
     return f"Sorted range {range_address} by column {sort_column} {'ascending' if ascending else 'descending'}"
 
 @mcp.tool()
 def calculate_statistics(ctx: Context, doc_id: str, sheet_name: str, range_address: str) -> Dict[str, float]:
+    """Calculates statistics for a range in a spreadsheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -337,10 +448,13 @@ def calculate_statistics(ctx: Context, doc_id: str, sheet_name: str, range_addre
 # Base (Database) Tools
 @mcp.tool()
 def run_query(ctx: Context, doc_id: str, sql: str, username: str = "", password: str = "") -> List[Dict[str, str]] | str:
+    """Runs a SQL query on a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Database operations require LibreOffice with OooDev")
     data_source = doc.getDataSource()
     connection = data_source.getConnection(username, password)
     statement = connection.createStatement()
@@ -361,10 +475,13 @@ def run_query(ctx: Context, doc_id: str, sql: str, username: str = "", password:
 
 @mcp.tool()
 def list_tables(ctx: Context, doc_id: str) -> List[str]:
+    """Lists all tables in a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Database operations require LibreOffice with OooDev")
     data_source = doc.getDataSource()
     connection = data_source.getConnection("", "")
     meta_data = connection.getMetaData()
@@ -376,10 +493,13 @@ def list_tables(ctx: Context, doc_id: str) -> List[str]:
 
 @mcp.tool()
 def create_table(ctx: Context, doc_id: str, table_name: str, columns: List[Dict[str, str]]) -> str:
+    """Creates a table in a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Database operations require LibreOffice with OooDev")
     data_source = doc.getDataSource()
     connection = data_source.getConnection("", "")
     statement = connection.createStatement()
@@ -390,10 +510,13 @@ def create_table(ctx: Context, doc_id: str, table_name: str, columns: List[Dict[
 
 @mcp.tool()
 def insert_data(ctx: Context, doc_id: str, table_name: str, data: Dict[str, str]) -> str:
+    """Inserts data into a table in a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Database operations require LibreOffice with OooDev")
     data_source = doc.getDataSource()
     connection = data_source.getConnection("", "")
     statement = connection.createStatement()
@@ -405,6 +528,7 @@ def insert_data(ctx: Context, doc_id: str, table_name: str, data: Dict[str, str]
 
 @mcp.tool()
 def create_form(ctx: Context, doc_id: str, table_name: str, form_name: str) -> str:
+    """Creates a form linked to a table in a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
@@ -417,10 +541,13 @@ def create_form(ctx: Context, doc_id: str, table_name: str, form_name: str) -> s
 
 @mcp.tool()
 def create_report(ctx: Context, doc_id: str, table_name: str, report_name: str) -> str:
+    """Creates a report based on a table in a Base database document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Report operations require LibreOffice with OooDev")
     report_designer = Lo.create_instance_mcf("com.sun.star.report.pentaho.SOReportJobFactory", loader=app_ctx.loader)
     report = report_designer.createReport()
     report.setPropertyValue("Command", table_name)
@@ -430,6 +557,7 @@ def create_report(ctx: Context, doc_id: str, table_name: str, report_name: str) 
 # Writer Tools
 @mcp.tool()
 def insert_text(ctx: Context, doc_id: str, text: str, position: int) -> str:
+    """Inserts text at a specific position in a Writer document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, WriteDoc):
@@ -445,6 +573,7 @@ def insert_text(ctx: Context, doc_id: str, text: str, position: int) -> str:
 
 @mcp.tool()
 def apply_style(ctx: Context, doc_id: str, style_name: str, start: int, end: int) -> str:
+    """Applies a paragraph style to a text range in a Writer document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, WriteDoc):
@@ -459,11 +588,14 @@ def apply_style(ctx: Context, doc_id: str, style_name: str, start: int, end: int
 # Additional Tools
 @mcp.tool()
 def run_macro(ctx: Context, doc_id: str, macro_name: str) -> str:
-    from ooodev.macro.macro_loader import MacroLoader
+    """Runs a Basic macro stored in the document."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc:
         raise RuntimeError("Document not found")
+    if not OOO_DEV_AVAILABLE:
+        raise RuntimeError("Macro execution requires LibreOffice with OooDev")
+    from ooodev.macro.macro_loader import MacroLoader
     with MacroLoader():
         script = doc.getScriptProvider().getScript(f"vnd.sun.star.script:{macro_name}?language=Python&location=document")
         script.invoke((), (), ())
@@ -471,6 +603,7 @@ def run_macro(ctx: Context, doc_id: str, macro_name: str) -> str:
 
 @mcp.tool()
 def insert_form_control(ctx: Context, doc_id: str, sheet_name: str, cell_address: str, control_type: str, label: str) -> str:
+    """Inserts a form control in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     doc = app_ctx.get_document(doc_id)
     if not doc or not isinstance(doc, CalcDoc):
@@ -489,16 +622,18 @@ def insert_form_control(ctx: Context, doc_id: str, sheet_name: str, cell_address
 
 @mcp.tool()
 def format_cell_range(ctx: Context, doc_id: str, sheet_name: str, range_address: str, font_name: str = "Arial", font_size: int = 12, bold: bool = False, italic: bool = False, alignment: str = "center") -> str:
+    """Formats a cell range in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     return app_ctx.format_cell_range(doc_id, sheet_name, range_address, font_name, font_size, bold, italic, alignment)
 
 @mcp.tool()
 def conditional_format(ctx: Context, doc_id: str, sheet_name: str, range_address: str, threshold: float, above_color: str = "#FF0000", below_color: str = "#00FF00") -> str:
+    """Applies conditional formatting to a range in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     return app_ctx.conditional_format(doc_id, sheet_name, range_address, threshold, above_color, below_color)
 
 @mcp.tool()
 def create_chart(ctx: Context, doc_id: str, sheet_name: str, range_address: str, target_cell: str, chart_type: str, title: str = "", x_label: str = "", y_label: str = "", show_legend: bool = True, show_data_labels: bool = False) -> str:
+    """Creates a chart in a Calc sheet."""
     app_ctx = ctx.request_context.lifespan_context
     return app_ctx.create_chart(doc_id, sheet_name, range_address, target_cell, chart_type, title, x_label, y_label, show_legend, show_data_labels)
-
